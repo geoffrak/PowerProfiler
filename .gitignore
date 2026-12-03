@@ -1,0 +1,9 @@
+firmware/PowerProfiler/secrets.h
+__pycache__/
+.venv/
+*.pyc
+logs/
+.DS_Store
+
+# Private design notes (not published)
+docs/spec.md
