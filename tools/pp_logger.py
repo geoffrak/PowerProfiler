@@ -60,6 +60,18 @@ def now_iso():
     return datetime.now().isoformat(timespec="milliseconds")
 
 
+def connect(host, port, timeout=5):
+    """TCP connect, with a plain-language error if the host can't be found or reached."""
+    try:
+        return socket.create_connection((host, port), timeout=timeout)
+    except socket.gaierror:
+        hint = (" (.local names only work on the profiler's own subnet; use its IP address)"
+                if host.endswith(".local") else "")
+        raise OSError(f"can't find {host}{hint}") from None
+    except OSError as e:
+        raise OSError(f"can't reach {host}:{port} ({e.strerror or e}); check it's powered and on the network") from None
+
+
 class Link:
     """A line-oriented connection to the profiler: TCP or USB serial."""
 
@@ -77,7 +89,7 @@ class Link:
             import serial  # pyserial; only needed for --serial
             self.ser = serial.Serial(self.serial_port, 115200, timeout=0.5)
         else:
-            self.sock = socket.create_connection((self.host, self.port), timeout=5)
+            self.sock = connect(self.host, self.port)
             self.sock.settimeout(0.5)
             self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
 

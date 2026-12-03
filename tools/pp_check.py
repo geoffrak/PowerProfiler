@@ -43,7 +43,10 @@ def main():
     args = ap.parse_args()
 
     link = Link(args.host, args.port, args.serial)
-    link.open()
+    try:
+        link.open()
+    except OSError as e:
+        sys.exit(f"Can't connect: {e}")
     if link.ser:
         link.send("STATUS")
     lines = link.lines()

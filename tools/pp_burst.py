@@ -35,6 +35,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pp_report import auto_bands  # noqa: E402
+from pp_logger import connect  # noqa: E402
 
 # Chart tokens (light surface)
 SURFACE = "#fcfcfb"
@@ -56,7 +57,10 @@ def capture(args):
         recv = lambda: ser.read(65536)  # noqa: E731
         close = ser.close
     else:
-        sock = socket.create_connection((args.host, args.port), timeout=5)
+        try:
+            sock = connect(args.host, args.port)
+        except OSError as e:
+            sys.exit(f"Can't connect: {e}")
         sock.settimeout(0.5)
 
         def recv():
