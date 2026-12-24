@@ -2,7 +2,7 @@
 #pragma once
 #include <Arduino.h>
 
-#define FW_VERSION "1.0.0"
+#define FW_VERSION "1.0.1"
 
 // --- RAK16000 / INA219 ---
 constexpr uint8_t INA219_ADDR = 0x41;       // RAK16000 default
