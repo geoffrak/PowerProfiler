@@ -3,7 +3,8 @@
 // and USB serial. See README.md.
 //
 // Core 1: sampler task only (polls every INA219 conversion).
-// Core 0: Wi-Fi, TCP, USB serial, commands, record ring buffer.
+// Core 0: Wi-Fi, TCP, USB serial (started there too, see Net's task), commands,
+// record ring buffer.
 
 #include <SPI.h>
 #include "config.h"
@@ -38,9 +39,6 @@ static void loraSleep() {
 }
 
 void setup() {
-  Serial.setTxBufferSize(4096);
-  Serial.begin(115200);
-
   loraSleep();
 
   pinMode(WB_IO2, OUTPUT);  // sensor-slot power

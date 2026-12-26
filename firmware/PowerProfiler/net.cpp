@@ -40,18 +40,44 @@ Channel usb{"USB", false};
 Channel tcp[TCP_SLOTS] = {{"TCP1", true}, {"TCP2", true}};
 static_assert(TCP_SLOTS == 2, "tcp[] initialiser lists two slots");
 
-bool active(Channel &ch) { return ch.isTcp ? bool(ch.client) && ch.client.connected() : bool(Serial); }
+// The USB driver's connected flag can flicker during a burst, so USB only counts
+// as gone once the flag has been down for a while.
+uint32_t usbUpMs = 0;
+bool usbUp = false;
 
-void send(Channel &ch, const char *s, size_t len) {
-  if (!active(ch)) return;
-  if (ch.isTcp) {
-    if (ch.client.write(reinterpret_cast<const uint8_t *>(s), len) != len) ch.client.stop();
-  } else {
-    // Wait for room rather than let the USB driver drop bytes (bursts outrun it).
-    const uint32_t t0 = millis();
-    while (size_t(Serial.availableForWrite()) < len && millis() - t0 < 500 && Serial) vTaskDelay(1);
-    Serial.write(reinterpret_cast<const uint8_t *>(s), len);
+bool usbActive() {
+  if (Serial) {
+    usbUp = true;
+    usbUpMs = millis();
+  } else if (millis() - usbUpMs > 1000) {
+    usbUp = false;
   }
+  return usbUp;
+}
+
+bool active(Channel &ch) { return ch.isTcp ? bool(ch.client) && ch.client.connected() : usbActive(); }
+
+// False if the text didn't go out; the connection is then treated as closed.
+bool send(Channel &ch, const char *s, size_t len) {
+  if (!active(ch)) return false;
+  if (ch.isTcp) {
+    if (ch.client.write(reinterpret_cast<const uint8_t *>(s), len) == len) return true;
+    ch.client.stop();
+    return false;
+  }
+  // Wait for room rather than let the USB driver drop bytes (bursts outrun it).
+  const uint32_t t0 = millis();
+  while (size_t(Serial.availableForWrite()) < len || !Serial) {
+    if (millis() - t0 > 500) {
+      // Nobody is reading. This write makes the driver notice and clear its flag.
+      Serial.write(reinterpret_cast<const uint8_t *>(s), len);
+      usbUp = false;
+      usbUpMs = millis() - 2000;
+      return false;
+    }
+    vTaskDelay(1);
+  }
+  return Serial.write(reinterpret_cast<const uint8_t *>(s), len) == len;
 }
 
 void sendf(Channel &ch, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -192,7 +218,7 @@ void sendBanner(Channel &ch) {
   sendStatus(ch);
 }
 
-void sendRecord(Channel &ch, const Record &r) {
+bool sendRecord(Channel &ch, const Record &r) {
   char buf[400];
   int n = snprintf(buf, sizeof buf,
                    "SEQ=%lu UP_S=%.3f N=%u MEAN_MA=%.4f BASE_MA=%.4f MIN_MA=%.2f MAX_MA=%.2f P10_MA=%.2f ",
@@ -211,7 +237,7 @@ void sendRecord(Channel &ch, const Record &r) {
     n += strftime(buf + n, sizeof buf - n, " UTC=%Y-%m-%dT%H:%M:%SZ", &tm);
   }
   n += snprintf(buf + n, sizeof buf - n, "\n");
-  send(ch, buf, n);
+  return send(ch, buf, n);
 }
 
 // ---------------- Burst ----------------
@@ -257,11 +283,15 @@ bool burstService() {
   }
   char buf[1400];
   int len = 0;
+  const uint32_t from = ch.burstIdx;
   for (int i = 0; i < 64 && ch.burstIdx < n; i++, ch.burstIdx++) {
     const auto &s = burstBuf[ch.burstIdx];
     len += snprintf(buf + len, sizeof buf - len, "%lu,%.2f\n", (unsigned long)s.tUs, (s.raw - off) * lsb);
   }
-  send(ch, buf, len);
+  if (!send(ch, buf, len)) {
+    ch.burstIdx = from;  // not sent: try again, unless the requester has gone
+    return true;
+  }
   if (ch.burstIdx >= n) {
     sendf(ch, "BURST_END N=%lu\n", (unsigned long)n);
     burstFinish();
@@ -294,8 +324,8 @@ bool pump(Channel &ch) {
     const Record &r = ring[ch.cursor % ringCap];
     if (r.seq != ch.cursor) {
       sendf(ch, "# GAP FROM=%lu TO=%lu REASON=dropped\n", (unsigned long)ch.cursor, (unsigned long)ch.cursor);
-    } else {
-      sendRecord(ch, r);
+    } else if (!sendRecord(ch, r)) {
+      return sent;  // not sent, so keep the cursor here
     }
     ch.cursor++;
     sent = true;
@@ -441,6 +471,13 @@ void ledsService(bool newRecord) {
 
 // ---------------- Main loop ----------------
 void task(void *) {
+  // Started here, not in setup(): the USB driver's interrupt must run on the same
+  // core as the task that writes, or the two collide and bytes go missing.
+  Serial.setTxBufferSize(4096);
+  Serial.begin(115200);
+  if (ringCap < RING_MIN_RECORDS)
+    Serial.printf("# WARNING ring buffer holds only %lu s (spec wants %lu)\n", (unsigned long)ringCap,
+                  (unsigned long)RING_MIN_RECORDS);
   wifiStart();
   bootId = esp_random();  // RF is on now, so this is truly random
   for (;;) {
@@ -523,9 +560,6 @@ void begin() {
   }
   ringCap = cap;
   for (uint32_t i = 0; i < ringCap; i++) ring[i].seq = UINT32_MAX;
-  if (ringCap < RING_MIN_RECORDS)
-    Serial.printf("# WARNING ring buffer holds only %lu s (spec wants %lu)\n", (unsigned long)ringCap,
-                  (unsigned long)RING_MIN_RECORDS);
 
   xTaskCreatePinnedToCore(task, "net", 8192, nullptr, 2, nullptr, 0);
 }
